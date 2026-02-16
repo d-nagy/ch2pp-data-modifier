@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"flag"
-	"github.com/bytedance/sonic"
-	"io"
 	"log"
 	"math/rand"
 	"os"
 	"runtime/pprof"
+	"slices"
 	"time"
+
+	"github.com/bytedance/sonic"
+	"github.com/bytedance/sonic/ast"
 )
 
 const alphabetWithSpaces string = "abcdef ghijklm nopqrst uvwxyz ABCDEF GHIKJKL MNOPQRST UVWXYZ"
@@ -46,7 +49,7 @@ type ShippingInfo struct {
 }
 
 type RecentOrder struct {
-	OID           int          `json:"cro_o_id"`
+	OID           int64        `json:"cro_o_id"`
 	Date          string       `json:"cro_date"`
 	Status        string       `json:"cro_status"`
 	PaymentMethod string       `json:"cro_payment_method"`
@@ -56,41 +59,6 @@ type RecentOrder struct {
 type PurchaseHistory struct {
 	TotalOrders  int           `json:"c_total_orders"`
 	RecentOrders []RecentOrder `json:"c_recent_orders"`
-}
-
-type Customer struct {
-	ID       int     `json:"c_id"`
-	DID      int     `json:"c_d_id"`
-	WID      int     `json:"c_w_id"`
-	Discount float64 `json:"c_discount"`
-	Credit   string  `json:"c_credit"`
-	Name     struct {
-		First  string `json:"c_first"`
-		Middle string `json:"c_middle"`
-		Last   string `json:"c_last"`
-	} `json:"c_name"`
-	CreditLim   float64 `json:"c_credit_lim"`
-	Balance     float64 `json:"c_balance"`
-	YtdPayment  float64 `json:"c_ytd_payment"`
-	PaymentCnt  int     `json:"c_payment_cnt"`
-	DeliveryCnt int     `json:"c_delivery_cnt"`
-	Addresses   []struct {
-		AddressKind string `json:"c_address_kind"`
-		Street1     string `json:"c_street_1"`
-		Street2     string `json:"c_street_2"`
-		City        string `json:"c_city"`
-		State       string `json:"c_state"`
-		Zip         string `json:"c_zip"`
-	} `json:"c_addresses"`
-	Phones []struct {
-		PhoneKind   string `json:"c_phone_kind"`
-		PhoneNumber string `json:"c_phone_number"`
-	} `json:"c_phones"`
-	Since           string          `json:"c_since"`
-	ItemCategories  []string        `json:"c_item_categories"`
-	Data            string          `json:"c_data"`
-	Key             string          `json:"key"`
-	PurchaseHistory PurchaseHistory `json:"c_purchase_history"`
 }
 
 const numUniqueCustomerIDs = 3000
@@ -119,22 +87,20 @@ var updateDurations = [...][2]float64{ // in hours
 	{12, 7 * 24},
 	{12, 24},
 }
+var trackingUpdates = make([]TrackingUpdate, len(updateDescriptions))
+var recentOrders = make([]RecentOrder, 3)
 
-func generateRecentOrder(orderID int, customer *Customer) RecentOrder {
-	customerSince, err := time.Parse(layout, customer.Since)
-	if err != nil {
-		log.Fatalf("Failed to parse customer since date %s: %s", customer.Since, err)
-	}
-	durationSinceOrder := time.Duration(rng.Int63n(int64(orderEndDate.Sub(customerSince))))
+func generateRecentOrder(orderID int64, cSinceTime time.Time, address Address) RecentOrder {
+	durationSinceOrder := time.Duration(rng.Int63n(int64(orderEndDate.Sub(cSinceTime))))
 	hoursSinceOrder := durationSinceOrder.Hours()
-	recentOrderDate := customerSince.Add(durationSinceOrder)
+	recentOrderDate := cSinceTime.Add(durationSinceOrder)
 
-	trackingUpdates := make([]TrackingUpdate, 0, len(updateDescriptions))
 	totalHours := 0.0
 	recentOrderStatus := statuses[3]
 
-	for i, description := range updateDescriptions {
-		maxHours, minHours := updateDurations[i][0], updateDurations[i][1]
+	numUpdates := 0
+	for _, description := range updateDescriptions {
+		maxHours, minHours := updateDurations[numUpdates][0], updateDurations[numUpdates][1]
 		totalHours += (rng.Float64() * (maxHours - minHours)) + minHours
 		if totalHours > hoursSinceOrder {
 			break
@@ -143,7 +109,8 @@ func generateRecentOrder(orderID int, customer *Customer) RecentOrder {
 			Description: description,
 			Datetime:    recentOrderDate.Add(time.Duration(float64(time.Hour) * totalHours)).Format(layout),
 		}
-		trackingUpdates = append(trackingUpdates, newUpdate)
+		trackingUpdates[numUpdates] = newUpdate
+		numUpdates++
 		recentOrderStatus = statusByDescription[description]
 	}
 
@@ -153,19 +120,18 @@ func generateRecentOrder(orderID int, customer *Customer) RecentOrder {
 	} else {
 		specialInstructions = ""
 	}
-	customerAddress := &customer.Addresses[rng.Intn(len(customer.Addresses))]
 	shippingInfo := ShippingInfo{
 		SpecialInstructions: specialInstructions,
 		TrackingNo:          randomString(20, hexAlphabet),
 		SigRequired:         rng.Float64() < 0.05,
 		Address: Address{
-			Street1: customerAddress.Street1,
-			Street2: customerAddress.Street2,
-			City:    customerAddress.City,
-			State:   customerAddress.State,
-			Zip:     customerAddress.Zip,
+			Street1: address.Street1,
+			Street2: address.Street2,
+			City:    address.City,
+			State:   address.State,
+			Zip:     address.Zip,
 		},
-		TrackingUpdates: trackingUpdates,
+		TrackingUpdates: trackingUpdates[:numUpdates],
 	}
 
 	return RecentOrder{
@@ -177,13 +143,13 @@ func generateRecentOrder(orderID int, customer *Customer) RecentOrder {
 	}
 }
 
-func addPurchaseHistory(customer *Customer) {
-	recentOrders := make([]RecentOrder, 3)
+func generatePurchaseHistory(cID int64, cSince time.Time, cAddresses []Address) PurchaseHistory {
 	for i := range recentOrders {
-		recentOrders[i] = generateRecentOrder(customer.ID+(i*numUniqueCustomerIDs), customer)
+		address := cAddresses[rng.Intn(len(cAddresses))]
+		recentOrders[i] = generateRecentOrder(cID+int64(i*numUniqueCustomerIDs), cSince, address)
 	}
 
-	customer.PurchaseHistory = PurchaseHistory{
+	return PurchaseHistory{
 		TotalOrders:  3 + rng.Intn(22),
 		RecentOrders: recentOrders,
 	}
@@ -191,8 +157,9 @@ func addPurchaseHistory(customer *Customer) {
 
 var rng *rand.Rand
 
-var cpuprofile = flag.String("cpuprofile", "", "write cpu profile to file")
-var randomseed = flag.Int64("randomseed", time.Now().UnixNano(), "seed for random data generator")
+var cpuprofile = flag.String("cpuprofile", "", "file to write cpu profile to")
+var randomseed = flag.Int64("randomseed", time.Now().UnixNano(), "seed for data generation")
+var wbufsize = flag.Int("wbufsize", 4096, "write buffer size in bytes")
 
 func main() {
 	flag.Parse()
@@ -215,8 +182,8 @@ func main() {
 	}
 	defer outputFile.Close()
 
-	decoder := sonic.ConfigDefault.NewDecoder(inputFile)
-	encoder := sonic.ConfigDefault.NewEncoder(outputFile)
+	scanner := bufio.NewScanner(inputFile)
+	writer := bufio.NewWriterSize(outputFile, *wbufsize)
 
 	if *cpuprofile != "" {
 		f, err := os.Create(*cpuprofile)
@@ -227,24 +194,67 @@ func main() {
 		defer pprof.StopCPUProfile()
 	}
 
-	for {
-		var customer Customer
-		// Do we have to decode the entire thing? We only need c_id, c_since and one value from
-		// c_addresses.
-		if err := decoder.Decode(&customer); err == io.EOF {
-			break
-		} else if err != nil {
-			log.Fatalf("Failed to decode JSON from %s: %s", inputFilename, err)
-			return
+	purchase_history_key := []byte(",\"c_purchase_history\":")
+	terminator := []byte("}\n")
+
+	var cID, cSince, cAddresses ast.Node
+	var cIDInt int64
+	var cSinceStr, cAddressesRaw string
+	var addresses []Address
+	var purchaseHistory PurchaseHistory
+
+	for scanner.Scan() {
+		input := scanner.Bytes()
+		cID, err = sonic.Get(input, "c_id")
+		if err != nil {
+			log.Fatalf("Failed to get c_id from JSON: %s", err)
+		}
+		cIDInt, err = cID.Int64()
+		if err != nil {
+			log.Fatalf("Failed to parse c_id as integer from JSON: %s", err)
 		}
 
-		addPurchaseHistory(&customer)
-
-		// Do we have to encode the entire thing? We are only adding a field. We should only have to
-		// encode the new part, and maybe just splice it into the existing string
-		if err := encoder.Encode(&customer); err != nil {
-			log.Fatalf("Failed to encode JSON to %s: %s", inputFilename, err)
-			return
+		cSince, err = sonic.Get(input, "c_since")
+		if err != nil {
+			log.Fatalf("Failed to get c_since from JSON: %s", err)
 		}
+		cSinceStr, err = cSince.String()
+		if err != nil {
+			log.Fatalf("Failed parse c_since as string from JSON: %s", err)
+		}
+		cSinceTime, err := time.Parse(layout, cSinceStr)
+		if err != nil {
+			log.Fatalf("Failed to parse c_since as time.Time %s: %s", cSinceStr, err)
+		}
+
+		cAddresses, err = sonic.Get(input, "c_addresses")
+		if err != nil {
+			log.Fatalf("Failed to get c_since from JSON: %s", err)
+		}
+		cAddressesRaw, err = cAddresses.Raw()
+		if err != nil {
+			log.Fatalf("Failed to get raw bytes for c_addresses from JSON: %s", err)
+		}
+		if err = sonic.UnmarshalString(cAddressesRaw, &addresses); err != nil {
+			log.Fatalf("Failed to unmarshal c_addresses: %s", err)
+		}
+
+		purchaseHistory = generatePurchaseHistory(cIDInt, cSinceTime, addresses)
+		marshalled, err := sonic.Marshal(purchaseHistory)
+		if err != nil {
+			log.Fatalf("Failed to marshal purchase history for c_id %d: %s", cIDInt, err)
+		}
+
+		outputLine := slices.Concat(input[:len(input)-1], purchase_history_key, marshalled, terminator)
+
+		_, err = writer.Write(outputLine)
+		if err != nil {
+			log.Fatalf("Failed to write output line for c_id %d: %s", cIDInt, err)
+		}
+	}
+	defer writer.Flush()
+
+	if err := scanner.Err(); err != nil {
+		log.Fatalf("Error reading from %s: %s", inputFilename, err)
 	}
 }
