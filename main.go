@@ -17,7 +17,7 @@ const hexAlphabet string = "0123456789abcdef"
 func randomString(length int, alphabet string) string {
 	bytes := make([]byte, length)
 	for i := range length {
-		bytes[i] = alphabet[rand.Intn(len(alphabet))]
+		bytes[i] = alphabet[rng.Intn(len(alphabet))]
 	}
 	return string(bytes)
 }
@@ -142,7 +142,7 @@ var updateDurations = [...][2]float64{ // in hours
 }
 
 func generateRecentOrder(orderID int, customer *Customer) RecentOrder {
-	durationSinceOrder := time.Duration(rand.Int63n(int64(orderEndDate.Sub(customer.Since.Time))))
+	durationSinceOrder := time.Duration(rng.Int63n(int64(orderEndDate.Sub(customer.Since.Time))))
 	hoursSinceOrder := durationSinceOrder.Hours()
 	recentOrderDate := customer.Since.Time.Add(durationSinceOrder)
 
@@ -152,7 +152,7 @@ func generateRecentOrder(orderID int, customer *Customer) RecentOrder {
 
 	for i, description := range updateDescriptions {
 		maxHours, minHours := updateDurations[i][0], updateDurations[i][1]
-		totalHours += (rand.Float64() * (maxHours - minHours)) + minHours
+		totalHours += (rng.Float64() * (maxHours - minHours)) + minHours
 		if totalHours > hoursSinceOrder {
 			break
 		}
@@ -165,16 +165,16 @@ func generateRecentOrder(orderID int, customer *Customer) RecentOrder {
 	}
 
 	var specialInstructions string
-	if rand.Float64() < 0.1 {
-		specialInstructions = randomString(20+rand.Intn(50), alphabetWithSpaces)
+	if rng.Float64() < 0.1 {
+		specialInstructions = randomString(20+rng.Intn(50), alphabetWithSpaces)
 	} else {
 		specialInstructions = ""
 	}
-	customerAddress := &customer.Addresses[rand.Intn(len(customer.Addresses))]
+	customerAddress := &customer.Addresses[rng.Intn(len(customer.Addresses))]
 	shippingInfo := ShippingInfo{
 		SpecialInstructions: specialInstructions,
 		TrackingNo:          randomString(20, hexAlphabet),
-		SigRequired:         rand.Float64() < 0.05,
+		SigRequired:         rng.Float64() < 0.05,
 		Address: Address{
 			Street1: customerAddress.Street1,
 			Street2: customerAddress.Street2,
@@ -189,7 +189,7 @@ func generateRecentOrder(orderID int, customer *Customer) RecentOrder {
 		OID:           orderID,
 		Date:          JSONTime{recentOrderDate},
 		Status:        recentOrderStatus,
-		PaymentMethod: paymentMethods[rand.Intn(len(paymentMethods))],
+		PaymentMethod: paymentMethods[rng.Intn(len(paymentMethods))],
 		ShippingInfo:  shippingInfo,
 	}
 }
@@ -201,15 +201,20 @@ func addPurchaseHistory(customer *Customer) {
 	}
 
 	customer.PurchaseHistory = PurchaseHistory{
-		TotalOrders:  3 + rand.Intn(22),
+		TotalOrders:  3 + rng.Intn(22),
 		RecentOrders: recentOrders,
 	}
 }
 
+var rng *rand.Rand
+
 var cpuprofile = flag.String("cpuprofile", "", "write cpu profile to file")
+var randomseed = flag.Int64("randomseed", time.Now().UnixNano(), "seed for data generation")
 
 func main() {
 	flag.Parse()
+
+	rng = rand.New(rand.NewSource(*randomseed))
 
 	inputFilename := flag.Args()[0]
 	inputFile, err := os.Open(inputFilename)
