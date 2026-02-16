@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
 	"github.com/bytedance/sonic"
 	"io"
@@ -23,32 +22,11 @@ func randomString(length int, alphabet string) string {
 	return string(bytes)
 }
 
-type JSONTime struct {
-	time.Time
-}
-
 const layout = "2006-01-02 15:04:05"
 
-func (jt *JSONTime) UnmarshalJSON(b []byte) error {
-	var s string
-	if err := json.Unmarshal(b, &s); err != nil {
-		return err
-	}
-	t, err := time.Parse(layout, s)
-	if err != nil {
-		return err
-	}
-	jt.Time = t
-	return nil
-}
-
-func (jt JSONTime) MarshalJSON() ([]byte, error) {
-	return json.Marshal(jt.Format(layout))
-}
-
 type TrackingUpdate struct {
-	Description string   `json:"cro_si_tu_description"`
-	Datetime    JSONTime `json:"cro_si_tu_datetime"`
+	Description string `json:"cro_si_tu_description"`
+	Datetime    string `json:"cro_si_tu_datetime"`
 }
 
 type Address struct {
@@ -69,7 +47,7 @@ type ShippingInfo struct {
 
 type RecentOrder struct {
 	OID           int          `json:"cro_o_id"`
-	Date          JSONTime     `json:"cro_date"`
+	Date          string       `json:"cro_date"`
 	Status        string       `json:"cro_status"`
 	PaymentMethod string       `json:"cro_payment_method"`
 	ShippingInfo  ShippingInfo `json:"cro_shipping_info"`
@@ -108,7 +86,7 @@ type Customer struct {
 		PhoneKind   string `json:"c_phone_kind"`
 		PhoneNumber string `json:"c_phone_number"`
 	} `json:"c_phones"`
-	Since           JSONTime        `json:"c_since"`
+	Since           string          `json:"c_since"`
 	ItemCategories  []string        `json:"c_item_categories"`
 	Data            string          `json:"c_data"`
 	Key             string          `json:"key"`
@@ -143,9 +121,13 @@ var updateDurations = [...][2]float64{ // in hours
 }
 
 func generateRecentOrder(orderID int, customer *Customer) RecentOrder {
-	durationSinceOrder := time.Duration(rng.Int63n(int64(orderEndDate.Sub(customer.Since.Time))))
+	customerSince, err := time.Parse(layout, customer.Since)
+	if err != nil {
+		log.Fatalf("Failed to parse customer since date %s: %s", customer.Since, err)
+	}
+	durationSinceOrder := time.Duration(rng.Int63n(int64(orderEndDate.Sub(customerSince))))
 	hoursSinceOrder := durationSinceOrder.Hours()
-	recentOrderDate := customer.Since.Time.Add(durationSinceOrder)
+	recentOrderDate := customerSince.Add(durationSinceOrder)
 
 	trackingUpdates := make([]TrackingUpdate, 0, len(updateDescriptions))
 	totalHours := 0.0
@@ -159,7 +141,7 @@ func generateRecentOrder(orderID int, customer *Customer) RecentOrder {
 		}
 		newUpdate := TrackingUpdate{
 			Description: description,
-			Datetime:    JSONTime{recentOrderDate.Add(time.Duration(float64(time.Hour) * totalHours))},
+			Datetime:    recentOrderDate.Add(time.Duration(float64(time.Hour) * totalHours)).Format(layout),
 		}
 		trackingUpdates = append(trackingUpdates, newUpdate)
 		recentOrderStatus = statusByDescription[description]
@@ -188,7 +170,7 @@ func generateRecentOrder(orderID int, customer *Customer) RecentOrder {
 
 	return RecentOrder{
 		OID:           orderID,
-		Date:          JSONTime{recentOrderDate},
+		Date:          recentOrderDate.Format(layout),
 		Status:        recentOrderStatus,
 		PaymentMethod: paymentMethods[rng.Intn(len(paymentMethods))],
 		ShippingInfo:  shippingInfo,
