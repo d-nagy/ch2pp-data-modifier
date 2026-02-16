@@ -233,7 +233,7 @@ func main() {
 	}
 	defer outputFile.Close()
 
-	decoder := json.NewDecoder(inputFile)
+	decoder := sonic.ConfigDefault.NewDecoder(inputFile)
 	encoder := sonic.ConfigDefault.NewEncoder(outputFile)
 
 	if *cpuprofile != "" {
