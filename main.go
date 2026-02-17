@@ -3,11 +3,15 @@ package main
 import (
 	"bufio"
 	"flag"
+	"fmt"
 	"log"
 	"math/rand"
 	"os"
+	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -17,7 +21,7 @@ import (
 const alphabetWithSpaces string = "abcdef ghijklm nopqrst uvwxyz ABCDEF GHIKJKL MNOPQRST UVWXYZ"
 const hexAlphabet string = "0123456789abcdef"
 
-func randomString(length int, alphabet string) string {
+func randomString(rng *rand.Rand, length int, alphabet string) string {
 	bytes := make([]byte, length)
 	for i := range length {
 		bytes[i] = alphabet[rng.Intn(len(alphabet))]
@@ -87,10 +91,17 @@ var updateDurations = [...][2]float64{ // in hours
 	{12, 7 * 24},
 	{12, 24},
 }
-var trackingUpdates = make([]TrackingUpdate, len(updateDescriptions))
-var recentOrders = make([]RecentOrder, 3)
 
-func generateRecentOrder(orderID int64, cSinceTime time.Time, address Address) RecentOrder {
+var purchase_history_key = []byte(",\"c_purchase_history\":")
+var terminator = []byte("}\n")
+
+func generateRecentOrder(
+	rng *rand.Rand,
+	trackingUpdates []TrackingUpdate,
+	orderID int64,
+	cSinceTime time.Time,
+	address Address,
+) RecentOrder {
 	durationSinceOrder := time.Duration(rng.Int63n(int64(orderEndDate.Sub(cSinceTime))))
 	hoursSinceOrder := durationSinceOrder.Hours()
 	recentOrderDate := cSinceTime.Add(durationSinceOrder)
@@ -116,13 +127,13 @@ func generateRecentOrder(orderID int64, cSinceTime time.Time, address Address) R
 
 	var specialInstructions string
 	if rng.Float64() < 0.1 {
-		specialInstructions = randomString(20+rng.Intn(50), alphabetWithSpaces)
+		specialInstructions = randomString(rng, 20+rng.Intn(50), alphabetWithSpaces)
 	} else {
 		specialInstructions = ""
 	}
 	shippingInfo := ShippingInfo{
 		SpecialInstructions: specialInstructions,
-		TrackingNo:          randomString(20, hexAlphabet),
+		TrackingNo:          randomString(rng, 20, hexAlphabet),
 		SigRequired:         rng.Float64() < 0.05,
 		Address: Address{
 			Street1: address.Street1,
@@ -143,10 +154,17 @@ func generateRecentOrder(orderID int64, cSinceTime time.Time, address Address) R
 	}
 }
 
-func generatePurchaseHistory(cID int64, cSince time.Time, cAddresses []Address) PurchaseHistory {
+func generatePurchaseHistory(
+	rng *rand.Rand,
+	recentOrders []RecentOrder,
+	trackingUpdates []TrackingUpdate,
+	cID int64,
+	cSince time.Time,
+	cAddresses []Address,
+) PurchaseHistory {
 	for i := range recentOrders {
 		address := cAddresses[rng.Intn(len(cAddresses))]
-		recentOrders[i] = generateRecentOrder(cID+int64(i*numUniqueCustomerIDs), cSince, address)
+		recentOrders[i] = generateRecentOrder(rng, trackingUpdates, cID+int64(i*numUniqueCustomerIDs), cSince, address)
 	}
 
 	return PurchaseHistory{
@@ -155,47 +173,28 @@ func generatePurchaseHistory(cID int64, cSince time.Time, cAddresses []Address) 
 	}
 }
 
-var rng *rand.Rand
-
-var cpuprofile = flag.String("cpuprofile", "", "file to write cpu profile to")
-var randomseed = flag.Int64("randomseed", time.Now().UnixNano(), "seed for data generation")
-var wbufsize = flag.Int("wbufsize", 4096, "write buffer size in bytes")
-
-func main() {
-	flag.Parse()
-
-	rng = rand.New(rand.NewSource(*randomseed))
-
-	inputFilename := flag.Args()[0]
-	inputFile, err := os.Open(inputFilename)
+func convertFile(
+	inputFilepath string,
+	outputFilepath string,
+	rng *rand.Rand,
+	wbufsize int,
+	recentOrders []RecentOrder,
+	trackingUpdates []TrackingUpdate,
+) int {
+	inputFile, err := os.Open(inputFilepath)
 	if err != nil {
-		log.Fatalf("Failed to open %s: %s", inputFilename, err)
-		return
+		log.Fatalf("Failed to open %s: %s", inputFilepath, err)
 	}
 	defer inputFile.Close()
 
-	outputFilename := "customer_with_history.json"
-	outputFile, err := os.Create(outputFilename)
+	outputFile, err := os.Create(outputFilepath)
 	if err != nil {
-		log.Fatalf("Failed to create %s: %s", outputFilename, err)
-		return
+		log.Fatalf("Failed to create %s: %s", outputFilepath, err)
 	}
 	defer outputFile.Close()
 
 	scanner := bufio.NewScanner(inputFile)
-	writer := bufio.NewWriterSize(outputFile, *wbufsize)
-
-	if *cpuprofile != "" {
-		f, err := os.Create(*cpuprofile)
-		if err != nil {
-			log.Fatal(err)
-		}
-		pprof.StartCPUProfile(f)
-		defer pprof.StopCPUProfile()
-	}
-
-	purchase_history_key := []byte(",\"c_purchase_history\":")
-	terminator := []byte("}\n")
+	writer := bufio.NewWriterSize(outputFile, wbufsize)
 
 	var cID, cSince, cAddresses ast.Node
 	var cIDInt int64
@@ -203,6 +202,7 @@ func main() {
 	var addresses []Address
 	var purchaseHistory PurchaseHistory
 
+	recordsProcessed := 0
 	for scanner.Scan() {
 		input := scanner.Bytes()
 		cID, err = sonic.Get(input, "c_id")
@@ -239,7 +239,7 @@ func main() {
 			log.Fatalf("Failed to unmarshal c_addresses: %s", err)
 		}
 
-		purchaseHistory = generatePurchaseHistory(cIDInt, cSinceTime, addresses)
+		purchaseHistory = generatePurchaseHistory(rng, recentOrders, trackingUpdates, cIDInt, cSinceTime, addresses)
 		marshalled, err := sonic.Marshal(purchaseHistory)
 		if err != nil {
 			log.Fatalf("Failed to marshal purchase history for c_id %d: %s", cIDInt, err)
@@ -251,10 +251,100 @@ func main() {
 		if err != nil {
 			log.Fatalf("Failed to write output line for c_id %d: %s", cIDInt, err)
 		}
+		recordsProcessed += 1
 	}
 	defer writer.Flush()
 
 	if err := scanner.Err(); err != nil {
-		log.Fatalf("Error reading from %s: %s", inputFilename, err)
+		log.Fatalf("Error reading from %s: %s", inputFilepath, err)
 	}
+
+	return recordsProcessed
+}
+
+func worker(
+	id int,
+	jobs <-chan string,
+	results chan<- int,
+	wg *sync.WaitGroup,
+	seed int64,
+	wbufsize int,
+	outputDir string,
+) {
+	defer wg.Done()
+
+	rng := rand.New(rand.NewSource(seed + int64(id)))
+	trackingUpdates := make([]TrackingUpdate, len(updateDescriptions))
+	recentOrders := make([]RecentOrder, 3)
+	recordsProcessed := 0
+
+	for inputFilepath := range jobs {
+		base := filepath.Base(inputFilepath)
+		ext := filepath.Ext(base)
+		inputFilenameWithoutExt := base[:len(base)-len(ext)]
+		outputFilepath := filepath.Join(outputDir, fmt.Sprintf("%s_converted%s", inputFilenameWithoutExt, ext))
+
+		recordsProcessed += convertFile(inputFilepath, outputFilepath, rng, wbufsize, recentOrders, trackingUpdates)
+	}
+
+	results <- recordsProcessed
+}
+
+var cpuprofile = flag.String("cpuprofile", "", "file to write cpu profile to")
+var randomseed = flag.Int64("randomseed", time.Now().UnixNano(), "seed for data generation")
+var wbufsize = flag.Int("wbufsize", 4096, "write buffer size in bytes")
+var outputdir = flag.String("outputdir", "./", "directory to write converted JSON files to")
+var workers = flag.Int("workers", runtime.NumCPU(), "maximum number of workers to spawn")
+
+func main() {
+	flag.Parse()
+
+	t0 := time.Now()
+	inputFilepaths := flag.Args()
+	numFiles := len(inputFilepaths)
+	numWorkers := min(*workers, numFiles)
+	log.Printf("Files to process: %d", numFiles)
+	log.Printf("Maximum goroutines asked for: %d", *workers)
+	log.Printf("Number of CPUs: %d", runtime.NumCPU())
+	log.Printf("Goroutines to start: %d", numWorkers)
+
+	jobs := make(chan string, numFiles)
+	results := make(chan int, numWorkers)
+
+	if *cpuprofile != "" {
+		f, err := os.Create(*cpuprofile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		pprof.StartCPUProfile(f)
+		defer pprof.StopCPUProfile()
+	}
+
+	var wg sync.WaitGroup
+	log.Print("Starting goroutines...")
+	for i := range min(*workers, numFiles) {
+		wg.Add(1)
+		go worker(i, jobs, results, &wg, *randomseed, *wbufsize, *outputdir)
+	}
+
+	for _, f := range inputFilepaths {
+		jobs <- f
+	}
+	close(jobs)
+
+	var timeTaken time.Duration
+	go func() {
+		wg.Wait()
+		close(results)
+		timeTaken = time.Since(t0)
+		log.Print("All files processed.")
+	}()
+
+	var totalRecords int
+	for r := range results {
+		totalRecords += r
+	}
+	log.Printf("Total records processed: %d", totalRecords)
+	log.Printf("Time taken (seconds): %.3f", timeTaken.Seconds())
+	log.Printf("Speed (records/second): %.3f", float64(totalRecords)/timeTaken.Seconds())
 }
