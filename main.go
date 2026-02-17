@@ -118,7 +118,8 @@ func generateRecentOrder(
 		}
 		newUpdate := TrackingUpdate{
 			Description: description,
-			Datetime:    recentOrderDate.Add(time.Duration(float64(time.Hour) * totalHours)).Format(layout),
+			Datetime: recentOrderDate.Add(time.Duration(float64(time.Hour) * totalHours)).
+				Format(layout),
 		}
 		trackingUpdates[numUpdates] = newUpdate
 		numUpdates++
@@ -164,7 +165,13 @@ func generatePurchaseHistory(
 ) PurchaseHistory {
 	for i := range recentOrders {
 		address := cAddresses[rng.Intn(len(cAddresses))]
-		recentOrders[i] = generateRecentOrder(rng, trackingUpdates, cID+int64(i*numUniqueCustomerIDs), cSince, address)
+		recentOrders[i] = generateRecentOrder(
+			rng,
+			trackingUpdates,
+			cID+int64(i*numUniqueCustomerIDs),
+			cSince,
+			address,
+		)
 	}
 
 	return PurchaseHistory{
@@ -239,13 +246,25 @@ func convertFile(
 			log.Fatalf("Failed to unmarshal c_addresses: %s", err)
 		}
 
-		purchaseHistory = generatePurchaseHistory(rng, recentOrders, trackingUpdates, cIDInt, cSinceTime, addresses)
+		purchaseHistory = generatePurchaseHistory(
+			rng,
+			recentOrders,
+			trackingUpdates,
+			cIDInt,
+			cSinceTime,
+			addresses,
+		)
 		marshalled, err := sonic.Marshal(purchaseHistory)
 		if err != nil {
 			log.Fatalf("Failed to marshal purchase history for c_id %d: %s", cIDInt, err)
 		}
 
-		outputLine := slices.Concat(input[:len(input)-1], purchase_history_key, marshalled, terminator)
+		outputLine := slices.Concat(
+			input[:len(input)-1],
+			purchase_history_key,
+			marshalled,
+			terminator,
+		)
 
 		_, err = writer.Write(outputLine)
 		if err != nil {
@@ -282,9 +301,19 @@ func worker(
 		base := filepath.Base(inputFilepath)
 		ext := filepath.Ext(base)
 		inputFilenameWithoutExt := base[:len(base)-len(ext)]
-		outputFilepath := filepath.Join(outputDir, fmt.Sprintf("%s_converted%s", inputFilenameWithoutExt, ext))
+		outputFilepath := filepath.Join(
+			outputDir,
+			fmt.Sprintf("%s_converted%s", inputFilenameWithoutExt, ext),
+		)
 
-		recordsProcessed += convertFile(inputFilepath, outputFilepath, rng, wbufsize, recentOrders, trackingUpdates)
+		recordsProcessed += convertFile(
+			inputFilepath,
+			outputFilepath,
+			rng,
+			wbufsize,
+			recentOrders,
+			trackingUpdates,
+		)
 	}
 
 	results <- recordsProcessed
