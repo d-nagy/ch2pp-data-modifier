@@ -36,7 +36,15 @@ type TrackingUpdate struct {
 	Datetime    string `json:"cro_si_tu_datetime"`
 }
 
-type Address struct {
+type CAddress struct {
+	Street1 string `json:"c_street_1"`
+	Street2 string `json:"c_street_2"`
+	City    string `json:"c_city"`
+	State   string `json:"c_state"`
+	Zip     string `json:"c_zip"`
+}
+
+type CroAddress struct {
 	Street1 string `json:"cro_si_street_1"`
 	Street2 string `json:"cro_si_street_2"`
 	City    string `json:"cro_si_city"`
@@ -48,7 +56,7 @@ type ShippingInfo struct {
 	SpecialInstructions string           `json:"cro_si_special_instructions"`
 	TrackingNo          string           `json:"cro_si_tracking_no"`
 	SigRequired         bool             `json:"cro_si_sig_required"`
-	Address             Address          `json:"cro_si_address"`
+	Address             CroAddress       `json:"cro_si_address"`
 	TrackingUpdates     []TrackingUpdate `json:"cro_si_tracking_updates"`
 }
 
@@ -100,7 +108,7 @@ func generateRecentOrder(
 	trackingUpdates []TrackingUpdate,
 	orderID int64,
 	cSinceTime time.Time,
-	address Address,
+	address CAddress,
 ) RecentOrder {
 	durationSinceOrder := time.Duration(rng.Int63n(int64(orderEndDate.Sub(cSinceTime))))
 	hoursSinceOrder := durationSinceOrder.Hours()
@@ -136,7 +144,7 @@ func generateRecentOrder(
 		SpecialInstructions: specialInstructions,
 		TrackingNo:          randomString(rng, 20, hexAlphabet),
 		SigRequired:         rng.Float64() < 0.05,
-		Address: Address{
+		Address: CroAddress{
 			Street1: address.Street1,
 			Street2: address.Street2,
 			City:    address.City,
@@ -161,7 +169,7 @@ func generatePurchaseHistory(
 	trackingUpdates []TrackingUpdate,
 	cID int64,
 	cSince time.Time,
-	cAddresses []Address,
+	cAddresses []CAddress,
 ) PurchaseHistory {
 	for i := range recentOrders {
 		address := cAddresses[rng.Intn(len(cAddresses))]
@@ -206,7 +214,7 @@ func convertFile(
 	var cID, cSince, cAddresses ast.Node
 	var cIDInt int64
 	var cSinceStr, cAddressesRaw string
-	var addresses []Address
+	var addresses []CAddress
 	var purchaseHistory PurchaseHistory
 
 	recordsProcessed := 0
@@ -236,7 +244,7 @@ func convertFile(
 
 		cAddresses, err = sonic.Get(input, "c_addresses")
 		if err != nil {
-			log.Fatalf("Failed to get c_since from JSON: %s", err)
+			log.Fatalf("Failed to get c_addresses from JSON: %s", err)
 		}
 		cAddressesRaw, err = cAddresses.Raw()
 		if err != nil {
